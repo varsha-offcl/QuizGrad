@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import Logo from "@/components/Logo";
 import { Link } from "react-router-dom";
 import { mockTopics, mockQuestions, mockResults, Topic } from "@/data/mockData";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { api } from "@/lib/api";
 import { BookOpen, Play, BarChart3, ArrowLeft, RefreshCw } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -15,16 +15,13 @@ const Topics = () => {
   const { user, logout } = useAuth();
   const { toast } = useToast();
 
-  if (!user) {
-    return null;
-  }
-
   const [questions, setQuestions] = useState<typeof mockQuestions>([]);
   const [topics, setTopics] = useState<Array<Topic & { timer_enabled?: boolean; timer_seconds?: number }>>(mockTopics as Array<Topic & { timer_enabled?: boolean; timer_seconds?: number }>);
   const [userResults, setUserResults] = useState<any[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    if (!user) return false;
     try {
   const topicsRows = await api.topics.list();
   setTopics(topicsRows.map((t: any) => ({ id: t.id, title: t.title, description: t.description ?? '', created_at: t.created_at, timer_enabled: !!t.timer_enabled, timer_seconds: t.timer_seconds ?? 20 })));
@@ -55,7 +52,7 @@ const Topics = () => {
       console.error(e);
       return false;
     }
-  };
+  }, [user]);
 
   const handleRefreshClick = async () => {
     try {
@@ -72,20 +69,24 @@ const Topics = () => {
   };
 
   useEffect(() => {
-    loadData();
-  }, [user.id]);
+    if (user) loadData();
+  }, [user, loadData]);
 
   // Refresh data when component becomes visible (e.g., returning from quiz)
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (!document.hidden) {
+      if (!document.hidden && user) {
         loadData();
       }
     };
     
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [user.id]);
+  }, [user, loadData]);
+
+  if (!user) {
+    return null;
+  }
 
   const getTopicStats = (topicId: number) => {
     const questionsForTopic = questions.filter(q => q.topic_id === topicId);

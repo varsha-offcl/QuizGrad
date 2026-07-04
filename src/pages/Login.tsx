@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -7,24 +7,60 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2 } from "lucide-react";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { api } from "@/lib/api";
-import { Logo } from "@/components/Logo";
 
 const Login = () => {
-  const [identifier, setIdentifier] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const { login, setAuthUser } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const googleButtonRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // @ts-ignore
+    const google = window.google;
+    if (google && googleButtonRef.current) {
+      const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+      if (!clientId) {
+        console.error("Missing VITE_GOOGLE_CLIENT_ID");
+        return;
+      }
+
+      google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (response: any) => {
+          try {
+            const res = await api.auth.google(response.credential);
+            toast({ title: "Signed in with Google" });
+            setAuthUser({
+              id: res.userId,
+              email: res.email,
+              username: res.username,
+              role: res.role
+            });
+            navigate("/dashboard");
+          } catch (e: any) {
+            toast({ title: "Google sign-in failed", description: e?.message || String(e), variant: "destructive" });
+          }
+        },
+        use_fedcm_for_prompt: true
+      });
+
+      google.accounts.id.renderButton(
+        googleButtonRef.current,
+        { theme: "outline", size: "large", width: "350" }
+      );
+    }
+  }, [setAuthUser, navigate, toast]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
 
     try {
-  const success = await login(identifier, password);
+      const success = await login(username, password);
       if (success) {
         toast({
           title: "Welcome back!",
@@ -49,54 +85,8 @@ const Login = () => {
     }
   };
 
-  const googleDivRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    // Initialize Google Identity Services with FedCM and render a Sign-In button
-    // @ts-ignore
-    const google = (window as any).google;
-    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-    if (!clientId) return; // handled via UI; don't throw here
-    if (!google?.accounts?.id) return;
-    try {
-      google.accounts.id.initialize({
-        client_id: clientId,
-        callback: async (resp: any) => {
-          try {
-            if (!resp?.credential) throw new Error("No Google credential returned");
-            const res = await api.auth.google(resp.credential);
-            toast({ title: "Signed in with Google" });
-            setAuthUser({ id: res.userId, email: res.email, username: res.username, role: res.role });
-            navigate("/dashboard");
-          } catch (e: any) {
-            toast({ title: "Google sign-in failed", description: e?.message || String(e), variant: "destructive" });
-          }
-        },
-        use_fedcm_for_prompt: true,
-      });
-      if (googleDivRef.current) {
-        google.accounts.id.renderButton(googleDivRef.current, {
-          theme: "filled_blue",
-          size: "large",
-          shape: "pill",
-          text: "signin_with",
-        });
-      }
-      // Optionally also trigger One Tap; if suppressed, the button is still available
-      google.accounts.id.prompt();
-    } catch {
-      // ignore initialization errors here; UI will show fallback guidance
-    }
-  }, [login, navigate, toast]);
-
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4 relative">
-      <div className="absolute top-4 left-4">
-        <Logo size={40} />
-      </div>
-      <div className="absolute top-4 right-4">
-        <ThemeToggle />
-      </div>
+    <div className="min-h-screen flex items-center justify-center bg-background p-4">
       <div className="w-full max-w-md">
         <Card>
           <CardHeader className="text-center">
@@ -108,12 +98,12 @@ const Login = () => {
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="identifier">Username or Email</Label>
+                <Label htmlFor="username">Email</Label>
                 <Input
-                  id="identifier"
+                  id="username"
                   type="text"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
                   required
                 />
               </div>
@@ -136,7 +126,7 @@ const Login = () => {
                 Sign In
               </Button>
               <div className="mt-3 flex justify-center">
-                <div ref={googleDivRef} />
+                <div ref={googleButtonRef} />
               </div>
             </form>
             
@@ -148,9 +138,12 @@ const Login = () => {
                 </Link>
               </p>
               <p className="mt-2 text-muted-foreground">
-                <Link to="/forgot-password" className="text-quiz-primary hover:underline">
-                  Forgot password?
-                </Link>
+                <button type="button" className="text-quiz-primary hover:underline" onClick={() => {
+                  const email = prompt('Enter your account email');
+                  if (!email) return;
+                  api.auth.requestReset(email).then(() => toast({ title: 'Password reset email sent (if account exists)' }))
+                    .catch((e:any) => toast({ title: 'Failed to send reset email', description: e?.message, variant: 'destructive' }));
+                }}>Forgot password?</button>
               </p>
             </div>
 

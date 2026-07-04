@@ -63,36 +63,27 @@ function requireSuperAdmin() {
 
 // Topics
 router.get("/topics", async (_req, res) => {
-	const [rows] = await db.query("SELECT id, title, description, timer_enabled, timer_seconds, created_at FROM topics ORDER BY id DESC");
-	res.json(rows);
+    const [rows] = await db.query("SELECT id, title, description, created_at FROM topics ORDER BY id DESC");
+    res.json(rows);
 });
 
 // Create/update/delete topics: quiz_manager and admin
 router.post("/topics", requireRole(['quiz_manager','admin']), async (req, res) => {
-	const { title, description, timer_enabled, timer_seconds } = req.body || {};
-	if (!title) return res.status(400).json({ error: "title required" });
-	const desc = typeof description === 'string' ? description.trim() : '';
-	if (!desc) return res.status(400).json({ error: "description required" });
-	const enabled = timer_enabled ? 1 : 0;
-	const seconds = Number(timer_seconds) || 20;
-	const [result] = await db.execute(
-		"INSERT INTO topics (title, description, timer_enabled, timer_seconds) VALUES (?, ?, ?, ?)",
-		[title, desc, enabled, seconds]
-	);
-	// @ts-ignore
-	res.status(201).json({ id: result.insertId, timer_enabled: enabled, timer_seconds: seconds });
+    const { title, description } = req.body || {};
+    if (!title) return res.status(400).json({ error: "title required" });
+    const [result] = await db.execute(
+        "INSERT INTO topics (title, description) VALUES (?, ?)",
+        [title, description || null]
+    );
+    // @ts-ignore
+    res.status(201).json({ id: result.insertId });
 });
 
 router.put("/topics/:id", requireRole(['quiz_manager','admin']), async (req, res) => {
-	const id = Number(req.params.id);
-	const { title, description, timer_enabled, timer_seconds } = req.body || {};
-	const desc = typeof description === 'string' ? description.trim() : '';
-	if (!title) return res.status(400).json({ error: "title required" });
-	if (!desc) return res.status(400).json({ error: "description required" });
-	const enabled = timer_enabled ? 1 : 0;
-	const seconds = Number(timer_seconds) || 20;
-	await db.execute("UPDATE topics SET title = ?, description = ?, timer_enabled = ?, timer_seconds = ? WHERE id = ?", [title, desc, enabled, seconds, id]);
-	res.json({ ok: true });
+    const id = Number(req.params.id);
+    const { title, description } = req.body || {};
+    await db.execute("UPDATE topics SET title = ?, description = ? WHERE id = ?", [title, description || null, id]);
+    res.json({ ok: true });
 });
 
 router.delete("/topics/:id", requireRole(['quiz_manager','admin']), async (req, res) => {
@@ -212,52 +203,25 @@ router.delete("/answers/:id", requireRole(['quiz_manager','admin']), async (req,
 
 // Results
 router.get("/results", requireUserId, async (req, res) => {
-	try {
-		const userId = (req as any).userId as number;
-		// Super admin (id 0) has no DB row; return empty set for safety
-		if (userId === 0) return res.json([]);
-		const [rows] = await db.execute(
-			"SELECT id, user_id, topic_id, score, total_questions, taken_at FROM quiz_results WHERE user_id = ? ORDER BY taken_at DESC",
-			[userId]
-		);
-		res.json(rows);
-	} catch (e: any) {
-		console.error(e);
-		res.status(500).json({ error: process.env.NODE_ENV === 'production' ? "failed to load results" : (e?.message || "failed to load results") });
-	}
+	const userId = (req as any).userId as number;
+	const [rows] = await db.execute(
+		"SELECT id, user_id, topic_id, score, total_questions, taken_at FROM quiz_results WHERE user_id = ? ORDER BY taken_at DESC",
+		[userId]
+	);
+	res.json(rows);
 });
 
 router.post("/results", requireUserId, async (req, res) => {
-	try {
-		const userId = (req as any).userId as number;
-		const { topic_id, score, total_questions } = req.body || {};
-		if (!topic_id || score == null || total_questions == null) {
-			return res.status(400).json({ error: "topic_id, score, total_questions required" });
-		}
-		// Disallow super admin from writing user-scoped results (no users.id = 0)
-		if (userId === 0) {
-			return res.status(403).json({ error: "super admin cannot save personal quiz results" });
-		}
-		// Validate user exists
-		const [[userRow]]: any = await db.query("SELECT id FROM users WHERE id = ?", [userId]);
-		if (!userRow) return res.status(404).json({ error: "user not found" });
-		// Validate topic exists
-		const [[topicRow]]: any = await db.query("SELECT id FROM topics WHERE id = ?", [Number(topic_id)]);
-		if (!topicRow) return res.status(400).json({ error: "topic not found" });
-
-		await db.execute(
-			"INSERT INTO quiz_results (user_id, topic_id, score, total_questions) VALUES (?, ?, ?, ?)",
-			[userId, Number(topic_id), Number(score), Number(total_questions)]
-		);
-		res.status(201).json({ ok: true });
-	} catch (e: any) {
-		console.error(e);
-		// Surface nicer error if FK fails for any reason
-		if (e && e.code === 'ER_NO_REFERENCED_ROW_2') {
-			return res.status(400).json({ error: "invalid user_id or topic_id" });
-		}
-		res.status(500).json({ error: process.env.NODE_ENV === 'production' ? "failed to save results" : (e?.message || "failed to save results") });
+	const userId = (req as any).userId as number;
+	const { topic_id, score, total_questions } = req.body || {};
+	if (!topic_id || score == null || total_questions == null) {
+		return res.status(400).json({ error: "topic_id, score, total_questions required" });
 	}
+	await db.execute(
+		"INSERT INTO quiz_results (user_id, topic_id, score, total_questions) VALUES (?, ?, ?, ?)",
+		[userId, Number(topic_id), Number(score), Number(total_questions)]
+	);
+	res.status(201).json({ ok: true });
 });
 
 export default router;

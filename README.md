@@ -1,4 +1,4 @@
-🧠 QuizGrad
+cd 🧠 QuizGrad
 
 An intelligent, modern quiz and learning mastery platform built with React + TypeScript (frontend) and Express.js (backend) — designed to enhance learning through quizzes, progress tracking, and personalized feedback.
 

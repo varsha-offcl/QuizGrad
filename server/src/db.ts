@@ -1,111 +1,127 @@
+import mysql, { Pool } from "mysql2/promise";
 import dotenv from "dotenv";
-import mysql from "mysql2/promise";
 
 dotenv.config();
 
-const pool = mysql.createPool({
-	host: process.env.MYSQL_HOST || "localhost",
-	user: process.env.MYSQL_USER || "root",
-	password: process.env.MYSQL_PASSWORD || "",
-	database: process.env.MYSQL_DATABASE || "quizgrad",
-	connectionLimit: 10,
-});
+const DB_HOST = process.env.DB_HOST || process.env.MYSQL_HOST || "127.0.0.1";
+const DB_PORT = Number(process.env.DB_PORT || "3306");
+const DB_USER = process.env.DB_USER || process.env.MYSQL_USER || "root";
+const DB_PASSWORD = process.env.DB_PASSWORD || process.env.MYSQL_PASSWORD || "";
+const DB_NAME = process.env.DB_NAME || process.env.MYSQL_DATABASE || "quizgrad";
+
+let poolPromise: Promise<Pool> | null = null;
+
+async function createPool(): Promise<Pool> {
+	const port = Number(DB_PORT);
+
+	// Ensure the database exists before creating the pool that targets it
+	const connection = await mysql.createConnection({
+		host: DB_HOST,
+		port,
+		user: DB_USER,
+		password: DB_PASSWORD,
+	});
+	await connection.query(`CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\``);
+	await connection.end();
+
+	return mysql.createPool({
+		host: DB_HOST,
+		port,
+		user: DB_USER,
+		password: DB_PASSWORD,
+		database: DB_NAME,
+		waitForConnections: true,
+		connectionLimit: 10,
+		namedPlaceholders: false,
+	});
+}
+
+async function getPool(): Promise<Pool> {
+	if (!poolPromise) {
+		poolPromise = createPool();
+	}
+	return poolPromise;
+}
 
 export async function initializeDatabase(): Promise<void> {
-	const connection = await pool.getConnection();
-	try {
-		// Topics table
-		await connection.query(`CREATE TABLE IF NOT EXISTS topics (
-			id INT AUTO_INCREMENT PRIMARY KEY,
-			title VARCHAR(255) NOT NULL,
-			description VARCHAR(1000) NULL,
-			timer_enabled TINYINT(1) NOT NULL DEFAULT 0,
-			timer_seconds INT NOT NULL DEFAULT 20,
-			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-		)`);
+	const pool = await getPool();
 
-		await connection.query(`CREATE TABLE IF NOT EXISTS users (
+	await pool.execute(`
+		CREATE TABLE IF NOT EXISTS users (
 			id INT AUTO_INCREMENT PRIMARY KEY,
-			username VARCHAR(50) NULL UNIQUE,
 			email VARCHAR(255) NOT NULL UNIQUE,
-			password_hash VARBINARY(255) NULL,
-			salt VARBINARY(255) NULL,
+			password_hash BLOB,
+			salt BLOB,
 			role ENUM('admin','quiz_manager','user') NOT NULL DEFAULT 'user',
-			reset_token VARCHAR(255) NULL,
+			reset_token VARCHAR(128),
 			reset_expires DATETIME NULL,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-		)`);
+		) ENGINE=InnoDB;
+	`);
 
-		// Ensure ENUM includes new roles in case table already existed
-		try { await connection.query("ALTER TABLE users MODIFY role ENUM('admin','quiz_manager','user') NOT NULL DEFAULT 'user'"); } catch {}
-		// Backfill topics with timer columns if missing
-		try { await connection.query("ALTER TABLE topics ADD COLUMN timer_enabled TINYINT(1) NOT NULL DEFAULT 0"); } catch {}
-		try { await connection.query("ALTER TABLE topics ADD COLUMN timer_seconds INT NOT NULL DEFAULT 20"); } catch {}
-
-		// Enforce non-null description: normalize existing NULLs then apply NOT NULL constraint
-		try { await connection.query("UPDATE topics SET description = '' WHERE description IS NULL"); } catch {}
-		try { await connection.query("ALTER TABLE topics MODIFY description VARCHAR(1000) NOT NULL"); } catch {}
-		// Add username column if missing and ensure unique index
-		try { await connection.query("ALTER TABLE users ADD COLUMN username VARCHAR(50) NULL"); } catch {}
-		try { await connection.query("CREATE UNIQUE INDEX idx_users_username ON users (username)"); } catch {}
-		try { await connection.query("ALTER TABLE users MODIFY password_hash VARBINARY(255) NULL"); } catch {}
-		try { await connection.query("ALTER TABLE users MODIFY salt VARBINARY(255) NULL"); } catch {}
-		try { await connection.query("ALTER TABLE users ADD COLUMN reset_token VARCHAR(255) NULL"); } catch {}
-		try { await connection.query("ALTER TABLE users ADD COLUMN reset_expires DATETIME NULL"); } catch {}
-
-		await connection.query(`CREATE TABLE IF NOT EXISTS questions (
+	await pool.execute(`
+		CREATE TABLE IF NOT EXISTS topics (
 			id INT AUTO_INCREMENT PRIMARY KEY,
-			title VARCHAR(500) NOT NULL,
-			body TEXT,
-			topic_id INT NULL,
-			created_by INT,
-			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
-			FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL
-		)`);
+			title VARCHAR(255) NOT NULL,
+			description TEXT,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		) ENGINE=InnoDB;
+	`);
 
-		await connection.query(`CREATE TABLE IF NOT EXISTS answers (
+	await pool.execute(`
+		CREATE TABLE IF NOT EXISTS questions (
+			id INT AUTO_INCREMENT PRIMARY KEY,
+			title VARCHAR(255) NOT NULL,
+			body MEDIUMTEXT,
+			topic_id INT NULL,
+			created_by INT NULL,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			CONSTRAINT fk_questions_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL,
+			CONSTRAINT fk_questions_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+		) ENGINE=InnoDB;
+	`);
+
+	await pool.execute(`
+		CREATE TABLE IF NOT EXISTS answers (
 			id INT AUTO_INCREMENT PRIMARY KEY,
 			question_id INT NOT NULL,
 			body TEXT NOT NULL,
-			is_correct BOOLEAN DEFAULT FALSE,
-			created_by INT,
+			is_correct TINYINT(1) DEFAULT 0,
+			created_by INT NULL,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY (question_id) REFERENCES questions(id) ON DELETE CASCADE,
-			FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
-		)`);
+			CONSTRAINT fk_answers_question FOREIGN KEY (question_id) REFERENCES questions(id) ON DELETE CASCADE,
+			CONSTRAINT fk_answers_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+		) ENGINE=InnoDB;
+	`);
 
-		await connection.query(`CREATE TABLE IF NOT EXISTS quiz_results (
+	await pool.execute(`
+		CREATE TABLE IF NOT EXISTS quiz_results (
 			id INT AUTO_INCREMENT PRIMARY KEY,
 			user_id INT NOT NULL,
 			topic_id INT NOT NULL,
 			score INT NOT NULL,
 			total_questions INT NOT NULL,
 			taken_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-			FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE
-		)`);
-
-		// Backfill topic_id from JSON in body if present (one-time safe no-op per row)
-		try {
-			const [rows] = await connection.query(`SELECT id, body, topic_id FROM questions`);
-			const items = rows as Array<{ id: number; body: string | null; topic_id: number | null }>; 
-			for (const q of items) {
-				if (q.topic_id == null && q.body) {
-					try {
-						const parsed = JSON.parse(q.body);
-						if (parsed && typeof parsed.topic_id === 'number') {
-							await connection.query(`UPDATE questions SET topic_id = ? WHERE id = ?`, [parsed.topic_id, q.id]);
-						}
-					} catch {}
-				}
-			}
-		} catch {}
-	} finally {
-		connection.release();
-	}
+			CONSTRAINT fk_results_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+			CONSTRAINT fk_results_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE
+		) ENGINE=InnoDB;
+	`);
 }
 
-export default pool;
+type QueryArgs = Parameters<Pool["query"]>;
+type ExecuteArgs = Parameters<Pool["execute"]>;
+
+const db = {
+	query: async (...args: QueryArgs) => {
+		const pool = await getPool();
+		return pool.query(...args);
+	},
+	execute: async (...args: ExecuteArgs) => {
+		const pool = await getPool();
+		return pool.execute(...args);
+	},
+} as Pick<Pool, "query" | "execute">;
+
+export default db;
 
 
